@@ -180,7 +180,8 @@ export function apply(ctx, config = {}) {
       '服务生命周期：MoonCancer 未启动时所有工具快速报「服务未启动」——先调 mooncancer_app op=launch 拉起（UAC 提权，最多等 60s 就绪），再重试；不要反复重试报错的调用。',
       '',
       '运行前检查（启动任务前先 mooncancer_status 核对目标配置）：running=false（有任务在跑先决定 stop/等）；device.emulator.running=false=模拟器实例没开（仅 daily/kidou 缺省 auto_start 会拉起，其余任务先把模拟器开起来或先跑 kidou）；process=null 且 candidates 有多项：MuMu 会按配置绑定的实例号自动选定进程，无需处理；device.pending_dialog 存在=界面启动的任务卡在 MoonCancer 自己的人工弹窗上（那是 MoonCancer 窗口，截图/点击都够不到）——device connect 带候选 pid 代答，或 task stop 结束它；fuse.value 逼近 fuse.max=上轮异常结束（mooncancer_logs 查因再启动）。',
-      '监督主循环（唯一需要的循环）：mooncancer_task op=start 一个调用阻塞至任务终态（无超时，几分钟到几十分钟都正常等，不要轮询；调用被取消/断开时任务照常运行不受影响——用 mooncancer_task op=wait 重新挂上继续等终态，终态也可从 mooncancer_events 补查）。终态已带 battle_state 与 shots（现场截图 id，用 mooncancer_shot 取图）——先看再决定动作。按终态 kind 分派：',
+      '监督循环（异步检查点模型）：① mooncancer_task op=start 提交任务——立即受理返回，不阻塞；② 受理后立即 schedule_create 排一次性检查点（target="this_session"；rrule 两行，形如 "DTSTART;TZID=Asia/Shanghai:20261128T180000\\nRRULE:FREQ=MINUTELY;INTERVAL=5;COUNT=1"——DTSTART=当前时刻加间隔、INTERVAL=间隔分钟）；③ 告知用户后结束本轮——会话随即空闲，用户可继续输入其他事，不被任务占用。检查点间隔：kidou 2 分钟；daily 5 分钟；battle 每场 1 分钟（count 场=count 分钟；未传 count 用 plan_get 的 battle_count）；其他/不确定 5 分钟。检查点 prompt 模板（自包含，<cfg>/<task>/间隔按实际填）：「MoonCancer 检查点（<cfg>，<task>）：mooncancer_status 核对该配置 running。已结束 → mooncancer_task op=wait 补查终态并按监督循环的 kind 分派处置；仍在运行 → battle 按 mooncancer_events 的 task.progress 剩余场次×1 分钟、其余按原间隔再 schedule_create 下一个检查点，然后结束本轮。」',
+      '检查点唤醒后：mooncancer_status 看 running；已结束用 mooncancer_task op=wait 补查终态（已结束立即返回，不阻塞）——终态带 battle_state 与 shots（现场截图 id，用 mooncancer_shot 取图）——先看再决定动作。按终态 kind 分派：',
       '- null → 正常完成；CE_AMBIGUOUS → 多开进程歧义且无法按实例号自动解析（终态自带 candidates）：从候选里选 pid → mooncancer_device connect 预登记 → mooncancer_task restart（全参重放）；别原样 start 重撞同一个歧义；STALL → 编队/攻击循环停滞，走介入流程；QUEST_STUCK → 复杂机制关（同面超 quest_stuck_turns 回合未推进）：取终态/quest.stuck 事件的 shots 看现场 + mooncancer_plan_get 读 quest_notes，再决定 pause+cheat 接管/换策略/上报用户——不要无脑 restart 重撞同一机制；FUSED → 画面识别不到（陌生弹窗/改版），看 shots 判断，通常 tap 关掉弹窗后 task restart；MAINTENANCE → 通知用户，停止循环；PRECHECK_FAIL → 模拟器/游戏没开（先 mooncancer_device connect 试连，或用 kidou 把游戏拉起来）；failed/terminated → 看 battle_state 与 mooncancer_logs 决定重试或上报。',
       '',
       '介入流程（任务运行中要亲手操作时）：mooncancer_task pause（暂停即静默该配置全部脚本线程；API 调用豁免暂停等待，可边暂停边观察操作）→ 观察/操作（act/battle/cheat 此时才放行；不暂停直接操作收 409 TASK_RUNNING；战斗内优先 mooncancer_battle 语义按键——选卡/技能/换人/选敌，比裸 tap 稳）→ mooncancer_task resume（忘了也行：10 分钟无 API 请求自动恢复）。操作空闲配置无需任何仪式。',
@@ -206,7 +207,7 @@ export function apply(ctx, config = {}) {
       '- 排障：辅组全失败 → 先查地址缓存是否失效（之前已辅组过、临时地址已清：cheat clean 后重试）与多开附加错进程（cheat status 看候选、device connect 带 pid 预登记），再查模拟器版本（安卓 15 版 pymem 失效）；FUSED 反复且截图看起来正常 → UI 改版（用 mooncancer_templates 对比模板）或分辨率不符；MuMu 截图异常 → 关闭后台保活；task stop 返回 exited=false（或 stop 后仍 running）= 任务卡在不经检查点的等待里，如实上报用户并用 mooncancer_logs 查因，不要重复盲调 stop。',
       '- 挂机计划（HALT，AP 恢复自动继续）仅用户在 UI 设置，API 无端点；不支持 daily/kidou。',
       '- 鉴权 401：status 正常、其余接口报「token 无效」= 插件 token 与服务端 config/api.json 不一致（服务升级后常见）——token 可直接在设置里的选项卡复制，让用户更新插件设置（Agent 无工具改 profile 配置）。',
-      '- task start/wait 阻塞调用可能抛 [object Object]（宿主取消/断开）但任务实际已在跑：任务不受影响——用 op=wait 重新挂上等终态，或先查 status/events 再决定，盲目重新 start 只会 409 幂等拒绝。',
+      '- mooncancer_task op=wait 阻塞调用若抛 [object Object]（宿主取消/断开）：任务不受影响——先 mooncancer_status 核实，已结束就再调 op=wait 补查终态，盲目重新 start 只会 409 幂等拒绝。',
       '- Nemu IPC 断连（日志连续 Failed to call nemu_connect, result=0，任务「执行错误」结束且无 shots）= 模拟器实例崩溃：以 adb 端口是否 LISTENING 确诊（MuMuManager 的 is_android_started 可能是残影）；恢复用 MuMuManager control -v <实例编号> shutdown → 等30s → launch（按目标模拟器选实例编号；首次 -502 再试一次）→ 重新 connect 预登记新 pid → kidou 拉起游戏。',
       '- first 任务不会自动导航：需先回到终端页面 → 迦勒底之门 → 幕间物语（入口坐标不固定，OCR 定位），到位后再 start/resume；运行中导航 = pause → 导航 → resume。',
       '- 手动战斗：选卡前必须先点攻击按钮（屏幕上没出卡时 tap_card 无效）；tap_card 偶发误开从者/宝具详情页，点右上角 X 关闭；F 键只能取消带「确定/取消」两按钮的弹窗，单 X 关闭钮的详情页按 F 无效；手动打之前先用 cheat 强化（默认值即可，不强化弱队既容易死也打不动敌人）；kill_all 一般不会误杀自己人但可能少杀。',
@@ -569,9 +570,9 @@ export function apply(ctx, config = {}) {
 
   ctx.tools.register(defineTool({
     name: 'mooncancer_task',
-    description: '任务控制。op=start：提交并阻塞至任务终态（无超时，可能几十分钟）——返回 {accepted, waited, done, code(1完成/2终止/3失败), status, kind 停止终态, reason, duration_s, battle_state, shots 现场截图 id 列表, candidates（仅 kind=CE_AMBIGUOUS：可选进程清单）}。监督主循环就用它：一个调用直接拿结果，不要轮询 status/events；调用被取消/断开时任务照常运行，用 op=wait 重新挂上等终态。task ∈ daily（日常，耗风暴罐非 AP，count 不生效罐尽自然结束）/battle（标准周回，count=场次）/main（过主线，API 缺省跳剧情——想看剧情带 config_override skip_plot=false）/free（清 Free 本）/first（刷首通，领完自然结束）/kidou（仅启动游戏到主界面，顺带打完遗留战斗；PRECHECK_FAIL 时用它拉起游戏）。op=wait：阻塞等待该配置当前任务终态（无超时；任务已结束则立即返回上次终态补查；从未运行返回 {done:false, running:false}）——start 调用断线后的重挂原语，也是等待另一配置任务的标准方式。op=pause：介入暂停（静默该配置全部脚本线程；之后 act/cheat 状态门放行；幂等）。op=resume：恢复（幂等；10 分钟无请求也会自动恢复）。op=stop：紧急停止，无任何门槛，幂等；服务端缺省等待任务线程真正退出（至多 10s）并如实返回 exited——false 表示超时仍未退出（任务卡在不经检查点的等待里：如实上报并查日志，不要重复盲调），true 才算真的停了。op=restart：重启最近任务（运行中 409，先 stop）——FUSED 关弹窗后、CE_AMBIGUOUS 预登记 pid 后的标准动作；API 启动的任务**全参重放**（count/quest_pos/auto_start/config_override/pre_confirm 原样再带，临时覆盖随重放再生效），UI 启动的任务按配置持久值重跑；两类都过确认门（外化事件，不弹 UI 框）。count 覆盖场次 1~200、quest_pos 初始关卡位 0~2、auto_start=false 不自动拉起模拟器、config_override 单轮临时配置覆盖（见参数说明）。自动拉起模拟器的只有 daily/kidou，其余任务模拟器没开则 PRECHECK_FAIL。确认门：唯一保留的门是彩苹果（eat_apple=彩苹果，含 config_override 临时覆盖成彩苹果时；main 跳剧情不再过门）；pre_confirm=true 一次预答（事件照发留审计、立即批准不阻塞）。',
+    description: '任务控制。op=start：提交任务并立即受理返回（异步监督模型，不阻塞等待）——受理后按系统提示立即 schedule_create 排检查点，然后结束本轮；运行中重复提交 409。task ∈ daily（日常，耗风暴罐非 AP，count 不生效罐尽自然结束）/battle（标准周回，count=场次）/main（过主线，API 缺省跳剧情——想看剧情带 config_override skip_plot=false）/free（清 Free 本）/first（刷首通，领完自然结束）/kidou（仅启动游戏到主界面，顺带打完遗留战斗；PRECHECK_FAIL 时用它拉起游戏）。op=wait：终态补查——仅在该配置任务已结束（status 的 running=false）时调用，立即返回上次终态 {done, code(1完成/2终止/3失败), status, kind 停止终态, reason, duration_s, battle_state, shots 现场截图 id 列表, candidates（仅 kind=CE_AMBIGUOUS：可选进程清单）}；任务仍在运行时调用会一直阻塞——不要用 op=wait 等任务跑完（检查点模型下没有这个需要）；从未运行返回 {done:false, running:false}。op=pause：介入暂停（静默该配置全部脚本线程；之后 act/cheat 状态门放行；幂等）。op=resume：恢复（幂等；10 分钟无请求也会自动恢复）。op=stop：紧急停止，无任何门槛，幂等；服务端缺省等待任务线程真正退出（至多 10s）并如实返回 exited——false 表示超时仍未退出（任务卡在不经检查点的等待里：如实上报并查日志，不要重复盲调），true 才算真的停了。op=restart：重启最近任务（运行中 409，先 stop）——FUSED 关弹窗后、CE_AMBIGUOUS 预登记 pid 后的标准动作；API 启动的任务**全参重放**（count/quest_pos/auto_start/config_override/pre_confirm 原样再带，临时覆盖随重放再生效），UI 启动的任务按配置持久值重跑；两类都过确认门（外化事件，不弹 UI 框）。count 覆盖场次 1~200、quest_pos 初始关卡位 0~2、auto_start=false 不自动拉起模拟器、config_override 单轮临时配置覆盖（见参数说明）。自动拉起模拟器的只有 daily/kidou，其余任务模拟器没开则 PRECHECK_FAIL。确认门：唯一保留的门是彩苹果（eat_apple=彩苹果，含 config_override 临时覆盖成彩苹果时；main 跳剧情不再过门）；pre_confirm=true 一次预答（事件照发留审计、立即批准不阻塞）。',
     parameters: {
-      op: { type: 'string', required: true, enum: ['start', 'wait', 'pause', 'resume', 'stop', 'restart'], description: '操作。start/wait 阻塞至终态（可能几十分钟）；pause/resume/stop/restart 见描述。' },
+      op: { type: 'string', required: true, enum: ['start', 'wait', 'pause', 'resume', 'stop', 'restart'], description: '操作。start=异步受理（立即返回）；wait=终态补查（仅任务已结束时调，运行中会阻塞）；pause/resume/stop/restart 见描述。' },
       cfg: cfgParam,
       task: { type: 'string', enum: ['daily', 'battle', 'main', 'free', 'first', 'kidou'], description: 'start 用：任务类型，见工具描述的六类详解。' },
       count: { type: 'number', description: 'start 用：覆盖战斗次数 1~200；省略用配置值（daily/kidou 不生效）。' },
@@ -590,13 +591,14 @@ export function apply(ctx, config = {}) {
         if (args.auto_start !== undefined) body.auto_start = args.auto_start
         if (args.config_override !== undefined) body.config_override = args.config_override
         if (args.pre_confirm !== undefined) body.pre_confirm = args.pre_confirm
-        // 强制同步监督模型（服务端修订18 缺省即同步）：阻塞至终态（可能达数十分钟），
-        // 不设请求超时，仅响应调用取消；断线后用 op=wait 重挂。
-        body.wait = true
-        return await api('/task/start', { method: 'POST', body, exec, timeoutMs: 0 })
+        // 异步监督模型：显式 wait=false（服务端缺省同步是给手动调用方的）。
+        // 受理立即返回——等待靠 schedule_create 检查点唤醒，不占住本轮。
+        body.wait = false
+        return await api('/task/start', { method: 'POST', body, exec })
       }
       if (args.op === 'wait') {
-        // 重挂原语：服务端阻塞至终态（无超时）——同样不设请求超时。
+        // 终态补查：已结束（status running=false）时调用立即返回上次终态；
+        // 运行中调用会阻塞到终态（无请求超时——检查点模型下不该发生）。
         return await api('/task/wait', { method: 'POST', body, exec, timeoutMs: 0 })
       }
       if (args.op === 'pause' || args.op === 'resume') {

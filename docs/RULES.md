@@ -23,6 +23,13 @@
 
 ## 操作规范
 
+### 异步监督（检查点唤醒）
+
+- 任务启动是**异步受理**：`task start`（op=start）立即返回，不阻塞对话——受理后立即 `schedule_create` 排一次性检查点（`target="this_session"`，rrule 如 `DTSTART;TZID=Asia/Shanghai:<时刻>\nRRULE:FREQ=MINUTELY;INTERVAL=<间隔分钟>;COUNT=1`），然后结束本轮。会话空闲期间用户可继续输入其他事，互不打断。
+- **检查点间隔**：kidou 2 分钟；daily 5 分钟；battle 每场 1 分钟（count 场=count 分钟，未传 count 用方案 battle_count）；其他/不确定 5 分钟。唤醒后 `status` 核对：已结束 → `task wait` 补查终态按 kind 分派；仍在运行 → battle 按 `task.progress` 事件剩余场次×1 分钟、其余按原间隔重排，再结束本轮。
+- `task wait` 只做**终态补查**：仅在任务已结束（`running=false`）时调用，立即返回上次终态（kind/reason/shots/candidates）；任务运行中调用会一直阻塞——检查点模型下不要用它等任务。
+- 宿主的 schedule 投递会等会话空闲才进（不与用户输入抢占）；多个配置并行时每个任务各排各的检查点。
+
 ### 编队与助战
 
 - 礼装候选最多四种，检测到其一即选；含「活动礼装」时选第一个助战（不挑助战，想选活动礼装在游戏内设好筛选）；检测到冠位助战时选满足候选两项的。
@@ -65,7 +72,7 @@
 
 #### task start 假报错
 
-- `task start`/`task wait` 阻塞调用可能抛 `[object Object]`（宿主取消/断开）但任务实际已在跑，任务不受影响——用 `task wait`（重挂原语：阻塞到终态；已结束则返回上次终态补查）或 `status`/`events` 核实，盲目重新 `start` 只会 409 幂等拒绝。
+- `task wait`（终态补查）阻塞调用可能抛 `[object Object]`（宿主取消/断开）但任务实际已在跑，任务不受影响——先 `status` 核实：已结束就再调 `task wait` 补查终态；盲目重新 `start` 只会 409 幂等拒绝。
 
 #### Nemu IPC 断连 = 模拟器实例崩溃
 
@@ -96,7 +103,7 @@
 
 - 关机/休眠：等**所有**任务结束后才执行（多开时等最后一个）。
 - 挂机（HALT，AP 恢复自动继续）：仅能在 MoonCancer UI 设置，API 无端点；`daily`/`kidou` 不支持；建议配合「清理剩余体力」。
-- API 侧等效做法：`task start`（阻塞至终态）结束后自行判断是否再启动下一轮。
+- API 侧等效做法：`task start` 异步受理 + 检查点唤醒（见「异步监督」）到终态后自行判断是否再启动下一轮；手动脚本也可直接用 start 缺省同步阻塞（修订18）拿终态。
 
 ## 连接与环境技巧
 
