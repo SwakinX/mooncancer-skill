@@ -32,7 +32,7 @@
 ### 多开
 
 - 同一模拟器实例同时只被一个配置占用，撞实例任务会被终止（看 `reason` 字段，不是 PRECHECK_FAIL）。
-- 多个同名模拟器进程：按配置绑定的实例自动解析（两条独立依据：VM 进程命令行里的实例号 `cmdline`、监听配置 ADB 端口的进程 `adb_port`——`status` 的 `process.resolved_by` 取其一），无需处理。两条依据矛盾（配置的实例号与连接地址指向不同实例）时不自动选定，提示用户核对配置。要指定进程：`cheat status` 看 candidates → `device connect` 带 pid 预登记（优先级最高）。API 启动的任务遇到无法自动解析的歧义以 `CE_AMBIGUOUS` 结束并自带候选，不会弹人工窗。`start`（启动时间）是辨认进程归属的关键。
+- 多个同名模拟器进程：按配置绑定的实例自动解析（两条独立依据：VM 进程命令行里的实例号 `cmdline`、监听配置 ADB 端口的进程 `adb_port`——`status` 的 `process.resolved_by` 取其一），无需处理（已实测生效）。两条依据矛盾（配置的实例号与连接地址指向不同实例）时不自动选定，提示用户核对配置。仅歧义或需固定实例时：`cheat status` 看 candidates → `device connect` 带 pid 预登记（优先级最高）。API 启动的任务遇到无法自动解析的歧义以 `CE_AMBIGUOUS` 结束并自带候选，不会弹人工窗。`start`（启动时间）是辨认进程归属的关键。
 
 ### 战斗辅组（cheat）规范
 
