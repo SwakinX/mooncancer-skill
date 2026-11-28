@@ -170,6 +170,56 @@ export function apply(ctx, config = {}) {
   })
   const api = makeApi(readConfig)
 
+  // ---- 终态轮询唤醒：op=start/restart 受理后为该配置挂进程内轮询器（15s 间隔
+  // 查 /v1/status——免鉴权），看到任务结束立即经 ctx.schedule 一次性 after(2s)
+  // 投递唤醒发起会话——结果延迟从「一个检查点间隔」压到秒级。agent 手排的固定
+  // 检查点保留兜底：宿主重启/插件重载会杀掉轮询器，而 schedule 是持久任务。
+  // 会话 id 来自 exec.agent（委托子代理没有——跳过，兜底检查点仍有效）。
+  const watchers = new Map()            // cfg 名 -> setInterval 句柄
+  const stopWatcher = (cfg) => {
+    const timer = watchers.get(cfg)
+    if (timer !== undefined) {
+      clearInterval(timer)
+      watchers.delete(cfg)
+    }
+  }
+  const startWatcher = (cfg, sessionId) => {
+    if (!cfg || !sessionId) return
+    stopWatcher(cfg)
+    let fails = 0
+    const timer = setInterval(async () => {
+      let info
+      try {
+        const res = await fetch(`http://127.0.0.1:${readConfig().port ?? 18765}/v1/status`)
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        info = (await res.json()).configs?.find((c) => c.name === cfg)
+        fails = 0
+      } catch {
+        if (++fails >= 20) stopWatcher(cfg)      // 连续 ~5 分钟不可达：放弃（固定检查点兜底）
+        return
+      }
+      if (info === undefined) return stopWatcher(cfg)   // 配置已不存在
+      if (info.running) return                          // 任务仍在跑
+      stopWatcher(cfg)                                  // 任务结束 → 立即唤醒发起会话
+      try {
+        const task = await ctx.schedule.create({
+          title: `MoonCancer 终态唤醒（${cfg}）`,
+          prompt: `MoonCancer 任务结束（cfg=${cfg}）：mooncancer_task op=wait 补查终态（已结束立即返回 kind/reason/battle_state/shots），按监督循环的 kind 分派处置并汇报用户。若该终态此前已处置过（见会话历史），简短确认即可，不要重复处置。`,
+          timing: { kind: 'after', afterSeconds: 2 },
+          target: { kind: 'session', sessionId },
+        })
+        await ctx.schedule.run({ id: task.id }).catch(() => {})   // 立即投递；失败也有 after(2s) 兜底
+      } catch (e) {
+        console.warn('[mooncancer] 终态唤醒投递失败（固定检查点兜底）:', e?.message ?? e)
+      }
+    }, 15000)
+    watchers.set(cfg, timer)
+  }
+  ctx.on('dispose', () => {
+    for (const timer of watchers.values()) clearInterval(timer)
+    watchers.clear()
+  })
+
   // 跨工具策略注入 system prompt：监督主循环 / 介入流程 / 观察纪律 / 确认门 /
   // 幂等性 / 领域知识。单工具的接口语义在各工具 description 内，不在此重复。
   ctx.systemPrompt.section({
@@ -180,8 +230,8 @@ export function apply(ctx, config = {}) {
       '服务生命周期：MoonCancer 未启动时所有工具快速报「服务未启动」——先调 mooncancer_app op=launch 拉起（UAC 提权，最多等 60s 就绪），再重试；不要反复重试报错的调用。',
       '',
       '运行前检查（启动任务前先 mooncancer_status 核对目标配置）：running=false（有任务在跑先决定 stop/等）；device.emulator.running=false=模拟器实例没开（仅 daily/kidou 缺省 auto_start 会拉起，其余任务先把模拟器开起来或先跑 kidou）；process=null 且 candidates 有多项：MuMu 会按配置绑定的实例号自动选定进程，无需处理；device.pending_dialog 存在=界面启动的任务卡在 MoonCancer 自己的人工弹窗上（那是 MoonCancer 窗口，截图/点击都够不到）——device connect 带候选 pid 代答，或 task stop 结束它；fuse.value 逼近 fuse.max=上轮异常结束（mooncancer_logs 查因再启动）。',
-      '监督循环（异步检查点模型）：① mooncancer_task op=start 提交任务——立即受理返回，不阻塞；② 受理后立即 schedule_create 排一次性检查点（target="this_session"；rrule 两行，形如 "DTSTART;TZID=Asia/Shanghai:20261128T180000\\nRRULE:FREQ=MINUTELY;INTERVAL=5;COUNT=1"——DTSTART=当前时刻加间隔、INTERVAL=间隔分钟）；③ 告知用户后结束本轮——会话随即空闲，用户可继续输入其他事，不被任务占用。检查点间隔：kidou 2 分钟；daily 5 分钟；battle 每场 1 分钟（count 场=count 分钟；未传 count 用 plan_get 的 battle_count）；其他/不确定 5 分钟。检查点 prompt 模板（自包含，<cfg>/<task>/间隔按实际填）：「MoonCancer 检查点（<cfg>，<task>）：mooncancer_status 核对该配置 running。已结束 → mooncancer_task op=wait 补查终态并按监督循环的 kind 分派处置；仍在运行 → battle 按 mooncancer_events 的 task.progress 剩余场次×1 分钟、其余按原间隔再 schedule_create 下一个检查点，然后结束本轮。」',
-      '检查点唤醒后：mooncancer_status 看 running；已结束用 mooncancer_task op=wait 补查终态（已结束立即返回，不阻塞）——终态带 battle_state 与 shots（现场截图 id，用 mooncancer_shot 取图）——先看再决定动作。按终态 kind 分派：',
+      '监督循环（异步模型：插件自动轮询为主唤醒，schedule 检查点兜底）：① mooncancer_task op=start 提交任务——立即受理返回，不阻塞；插件已为该配置自动挂终态轮询，任务结束会以「MoonCancer 任务结束（cfg=…）」消息秒级唤醒本会话。② 仍排一个一次性 schedule_create 检查点兜底（target="this_session"；rrule 两行，形如 "DTSTART;TZID=Asia/Shanghai:20261128T180000\\nRRULE:FREQ=MINUTELY;INTERVAL=5;COUNT=1"——DTSTART=当前时刻加间隔、INTERVAL=间隔分钟）：轮询器死于宿主重启/插件重载/MoonCancer 长时间失联时靠它找回任务。③ 告知用户后结束本轮——会话随即空闲，用户可继续输入其他事，不被任务占用。兜底检查点间隔：kidou 2 分钟；daily 5 分钟；battle 每场 1 分钟（count 场=count 分钟；未传 count 用 plan_get 的 battle_count）；其他/不确定 5 分钟。检查点 prompt 模板（自包含，<cfg>/<task> 按实际填）：「MoonCancer 检查点（<cfg>，<task>）：若该任务终态此前已被「MoonCancer 任务结束」唤醒处置过（见会话历史），简短确认即可。否则 mooncancer_status 核对 running：已结束 → mooncancer_task op=wait 补查终态并按监督循环的 kind 分派处置；仍在运行 → battle 按 mooncancer_events 的 task.progress 剩余场次×1 分钟、其余按原间隔再 schedule_create 下一个检查点，然后结束本轮。」',
+      '终态唤醒后（无论来自插件轮询的「MoonCancer 任务结束」还是兜底检查点）：mooncancer_status 看 running；已结束用 mooncancer_task op=wait 补查终态（已结束立即返回，不阻塞）——终态带 battle_state 与 shots（现场截图 id，用 mooncancer_shot 取图）——先看再决定动作。按终态 kind 分派：',
       '- null → 正常完成；CE_AMBIGUOUS → 多开进程歧义且无法按实例号自动解析（终态自带 candidates）：从候选里选 pid → mooncancer_device connect 预登记 → mooncancer_task restart（全参重放）；别原样 start 重撞同一个歧义；STALL → 编队/攻击循环停滞，走介入流程；QUEST_STUCK → 复杂机制关（同面超 quest_stuck_turns 回合未推进）：取终态/quest.stuck 事件的 shots 看现场 + mooncancer_plan_get 读 quest_notes，再决定 pause+cheat 接管/换策略/上报用户——不要无脑 restart 重撞同一机制；FUSED → 画面识别不到（陌生弹窗/改版），看 shots 判断，通常 tap 关掉弹窗后 task restart；MAINTENANCE → 通知用户，停止循环；PRECHECK_FAIL → 模拟器/游戏没开（先 mooncancer_device connect 试连，或用 kidou 把游戏拉起来）；failed/terminated → 看 battle_state 与 mooncancer_logs 决定重试或上报。',
       '',
       '介入流程（任务运行中要亲手操作时）：mooncancer_task pause（暂停即静默该配置全部脚本线程；API 调用豁免暂停等待，可边暂停边观察操作）→ 观察/操作（act/battle/cheat 此时才放行；不暂停直接操作收 409 TASK_RUNNING；战斗内优先 mooncancer_battle 语义按键——选卡/技能/换人/选敌，比裸 tap 稳）→ mooncancer_task resume（忘了也行：10 分钟无 API 请求自动恢复）。操作空闲配置无需任何仪式。',
@@ -570,7 +620,7 @@ export function apply(ctx, config = {}) {
 
   ctx.tools.register(defineTool({
     name: 'mooncancer_task',
-    description: '任务控制。op=start：提交任务并立即受理返回（异步监督模型，不阻塞等待）——受理后按系统提示立即 schedule_create 排检查点，然后结束本轮；运行中重复提交 409。task ∈ daily（日常，耗风暴罐非 AP，count 不生效罐尽自然结束）/battle（标准周回，count=场次）/main（过主线，API 缺省跳剧情——想看剧情带 config_override skip_plot=false）/free（清 Free 本）/first（刷首通，领完自然结束）/kidou（仅启动游戏到主界面，顺带打完遗留战斗；PRECHECK_FAIL 时用它拉起游戏）。op=wait：终态补查——仅在该配置任务已结束（status 的 running=false）时调用，立即返回上次终态 {done, code(1完成/2终止/3失败), status, kind 停止终态, reason, duration_s, battle_state, shots 现场截图 id 列表, candidates（仅 kind=CE_AMBIGUOUS：可选进程清单）}；任务仍在运行时调用会一直阻塞——不要用 op=wait 等任务跑完（检查点模型下没有这个需要）；从未运行返回 {done:false, running:false}。op=pause：介入暂停（静默该配置全部脚本线程；之后 act/cheat 状态门放行；幂等）。op=resume：恢复（幂等；10 分钟无请求也会自动恢复）。op=stop：紧急停止，无任何门槛，幂等；服务端缺省等待任务线程真正退出（至多 10s）并如实返回 exited——false 表示超时仍未退出（任务卡在不经检查点的等待里：如实上报并查日志，不要重复盲调），true 才算真的停了。op=restart：重启最近任务（运行中 409，先 stop）——FUSED 关弹窗后、CE_AMBIGUOUS 预登记 pid 后的标准动作；API 启动的任务**全参重放**（count/quest_pos/auto_start/config_override/pre_confirm 原样再带，临时覆盖随重放再生效），UI 启动的任务按配置持久值重跑；两类都过确认门（外化事件，不弹 UI 框）。count 覆盖场次 1~200、quest_pos 初始关卡位 0~2、auto_start=false 不自动拉起模拟器、config_override 单轮临时配置覆盖（见参数说明）。自动拉起模拟器的只有 daily/kidou，其余任务模拟器没开则 PRECHECK_FAIL。确认门：唯一保留的门是彩苹果（eat_apple=彩苹果，含 config_override 临时覆盖成彩苹果时；main 跳剧情不再过门）；pre_confirm=true 一次预答（事件照发留审计、立即批准不阻塞）。',
+    description: '任务控制。op=start：提交任务并立即受理返回（异步监督模型，不阻塞等待）——插件自动挂终态轮询（任务结束秒级唤醒本会话），按系统提示再排一个一次性 schedule_create 检查点兜底，然后结束本轮；运行中重复提交 409。task ∈ daily（日常，耗风暴罐非 AP，count 不生效罐尽自然结束）/battle（标准周回，count=场次）/main（过主线，API 缺省跳剧情——想看剧情带 config_override skip_plot=false）/free（清 Free 本）/first（刷首通，领完自然结束）/kidou（仅启动游戏到主界面，顺带打完遗留战斗；PRECHECK_FAIL 时用它拉起游戏）。op=wait：终态补查——仅在该配置任务已结束（status 的 running=false）时调用，立即返回上次终态 {done, code(1完成/2终止/3失败), status, kind 停止终态, reason, duration_s, battle_state, shots 现场截图 id 列表, candidates（仅 kind=CE_AMBIGUOUS：可选进程清单）}；任务仍在运行时调用会一直阻塞——不要用 op=wait 等任务跑完（检查点模型下没有这个需要）；从未运行返回 {done:false, running:false}。op=pause：介入暂停（静默该配置全部脚本线程；之后 act/cheat 状态门放行；幂等）。op=resume：恢复（幂等；10 分钟无请求也会自动恢复）。op=stop：紧急停止，无任何门槛，幂等；服务端缺省等待任务线程真正退出（至多 10s）并如实返回 exited——false 表示超时仍未退出（任务卡在不经检查点的等待里：如实上报并查日志，不要重复盲调），true 才算真的停了。op=restart：重启最近任务（运行中 409，先 stop）——FUSED 关弹窗后、CE_AMBIGUOUS 预登记 pid 后的标准动作；API 启动的任务**全参重放**（count/quest_pos/auto_start/config_override/pre_confirm 原样再带，临时覆盖随重放再生效），UI 启动的任务按配置持久值重跑；两类都过确认门（外化事件，不弹 UI 框）。count 覆盖场次 1~200、quest_pos 初始关卡位 0~2、auto_start=false 不自动拉起模拟器、config_override 单轮临时配置覆盖（见参数说明）。自动拉起模拟器的只有 daily/kidou，其余任务模拟器没开则 PRECHECK_FAIL。确认门：唯一保留的门是彩苹果（eat_apple=彩苹果，含 config_override 临时覆盖成彩苹果时；main 跳剧情不再过门）；pre_confirm=true 一次预答（事件照发留审计、立即批准不阻塞）。',
     parameters: {
       op: { type: 'string', required: true, enum: ['start', 'wait', 'pause', 'resume', 'stop', 'restart'], description: '操作。start=异步受理（立即返回）；wait=终态补查（仅任务已结束时调，运行中会阻塞）；pause/resume/stop/restart 见描述。' },
       cfg: cfgParam,
@@ -592,9 +642,16 @@ export function apply(ctx, config = {}) {
         if (args.config_override !== undefined) body.config_override = args.config_override
         if (args.pre_confirm !== undefined) body.pre_confirm = args.pre_confirm
         // 异步监督模型：显式 wait=false（服务端缺省同步是给手动调用方的）。
-        // 受理立即返回——等待靠 schedule_create 检查点唤醒，不占住本轮。
+        // 受理立即返回——插件自动挂终态轮询（秒级唤醒），schedule 检查点兜底。
         body.wait = false
-        return await api('/task/start', { method: 'POST', body, exec })
+        let cfgName = args.cfg
+        if (cfgName === undefined) {
+          // 未带 cfg：取服务端缺省锚点（受理前取，避免锚点并发变化后错配）
+          try { cfgName = (await api('/status', { exec })).current_cfg } catch {}
+        }
+        const out = await api('/task/start', { method: 'POST', body, exec })
+        startWatcher(cfgName, exec?.agent?.session?.id)
+        return out
       }
       if (args.op === 'wait') {
         // 终态补查：已结束（status running=false）时调用立即返回上次终态；
@@ -610,7 +667,14 @@ export function apply(ctx, config = {}) {
         // 请求超时，否则客户端可能先于服务端的等待超时而误报失败。
         return await api('/task/stop', { method: 'POST', body, exec, timeoutMs: 0 })
       }
-      return await api('/task/restart', { method: 'POST', body, exec })
+      // restart 同样是任务启动：受理后挂终态轮询（cfg 解析规则同 start）
+      let cfgName = args.cfg
+      if (cfgName === undefined) {
+        try { cfgName = (await api('/status', { exec })).current_cfg } catch {}
+      }
+      const out = await api('/task/restart', { method: 'POST', body, exec })
+      startWatcher(cfgName, exec?.agent?.session?.id)
+      return out
     },
   }))
 
