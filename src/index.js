@@ -236,6 +236,8 @@ export function apply(ctx, config = {}) {
       '',
       '介入流程（任务运行中要亲手操作时）：mooncancer_task pause（暂停即静默该配置全部脚本线程；API 调用豁免暂停等待，可边暂停边观察操作）→ 观察/操作（act/battle/cheat 此时才放行；不暂停直接操作收 409 TASK_RUNNING；战斗内优先 mooncancer_battle 语义按键——选卡/技能/换人/选敌，比裸 tap 稳）→ mooncancer_task resume（忘了也行：10 分钟无 API 请求自动恢复）。操作空闲配置无需任何仪式。',
       '',
+      'FGO 界面与玩法基础（手动导航必读）：主界面叫「终端」，进关卡一律是卡片/列表一层层选进去——终端上的入口（主线章卡、活动横幅、迦勒底之门等）→ 关卡列表 → 选本 → 编队确认 → 助战选择 → 出击。「菜单」是功能抽屉：终端 / 编队 / 强化 / 召唤 / 商店 / 好友 / 个人空间——里面没有关卡入口，想找本去点菜单是方向性错误；菜单开着时点「终端」可立刻回主界面（「关闭」=收起抽屉）。特殊本（曜日修炼场/幕间/强化关/进阶关/回忆/复刻）从「迦勒底之门」进。战斗是回合制：每回合 5 张指令卡选 3 张（Buster 红·高伤 / Arts 蓝·攒 NP / Quick 绿·暴击星），NP 满 100% 放宝具，技能有 CD，御主技能 3 个，换人靠御主礼装技能（一场通常一次）。进本耗 AP，不足弹补体提示——苹果回复，彩苹果=圣晶石（过确认门）。手动导航先 query_state 确认位置（isTerminal/isMenu=终端主界面、isQuestList=关卡列表、isDetails=关卡详情、isBattleFormation=编队确认、isChooseFriend=助战；全表 detect_catalog），BACK/ESC 逐级返回，回终端再走新路径——不在陌生界面猜坐标连点。',
+      '',
       '观察纪律：先 mooncancer_device connect 再观察——观察类工具不隐式建连，409 DEVICE_NOT_READY 即此因（connect 被动连接，不拉起模拟器）。谓词优先于视觉：判断界面状态用 mooncancer_query_state（便宜精确），OCR 次之，截图看图最贵、留给谓词全不认识的场景。mooncancer_detect_catalog 在会话开始拉一次记住可用谓词。',
       '',
       '确认门：唯一保留的门是彩苹果/圣晶石消耗（task start 有效 eat_apple=彩苹果，或 plan_update 写彩苹果）。已知用户意图（用户明确允许用圣晶石）→ mooncancer_task start 或 plan_update 带 pre_confirm=true 一步过：门照发 confirm.requested/resolved 事件留审计（source=pre_confirm）但立即批准不阻塞。未获授权/不确定 → 不带 pre_confirm，走 confirm.requested 事件应答或答 no（120s 超时=拒绝；GUI 约 5s 后兜底）——误耗圣晶石不可逆，宁可多问用户。跳剧情等非不可逆操作不过门（main 缺省跳剧情，想看剧情带 config_override skip_plot=false）。',
