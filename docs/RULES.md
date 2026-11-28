@@ -32,7 +32,7 @@
 ### 多开
 
 - 同一模拟器实例同时只被一个配置占用，撞实例任务会被终止（看 `reason` 字段，不是 PRECHECK_FAIL）。
-- 多个同名模拟器进程：附加时弹窗选择；API 侧用 `cheat status` 看 candidates → `device connect` 带 pid 预登记，免弹窗。`start`（启动时间）是辨认进程归属的关键。
+- 多个同名模拟器进程：按配置绑定的实例自动解析（两条独立依据：VM 进程命令行里的实例号 `cmdline`、监听配置 ADB 端口的进程 `adb_port`——`status` 的 `process.resolved_by` 取其一），无需处理。两条依据矛盾（配置的实例号与连接地址指向不同实例）时不自动选定，提示用户核对配置。要指定进程：`cheat status` 看 candidates → `device connect` 带 pid 预登记（优先级最高）。API 启动的任务遇到无法自动解析的歧义以 `CE_AMBIGUOUS` 结束并自带候选，不会弹人工窗。`start`（启动时间）是辨认进程归属的关键。
 
 ### 战斗辅组（cheat）规范
 
@@ -50,12 +50,13 @@
 
 > 本节内容来自实际运行经验：每次任务结束（尤其异常终态/人工介入）后，AI 会总结经验提醒用户审核，通过后写入本文件；也欢迎用户反馈和提交（issue）补充。
 
-#### 任务启动前强制检查（多开 pid 预登记）
+#### 多开进程歧义处置（CE_AMBIGUOUS）
 
-- `status` 中 `device.process == null` 且 `candidates` 多于一个时，任何触发 CE 附加的操作（task start / cheat 等）会弹人工选择窗阻塞任务线程。
-- 确定目标实例 pid：`netstat -ano | findstr <adb端口>` 找占用该端口的 LISTENING pid（比 MuMuManager 显示的 player pid 准，后者是另一进程）。
-- `device connect` 带该 pid 预登记，确认响应 `pid_claimed: true`；**模拟器重启后 pid 会变**，旧预登记失效，必须重新查、重新 connect。
-- start 前三件套：`device.connected == true`、`process.pid` 已预登记且未失效、（battle/first 类）游戏在前台 `in_game`。
+- 附加进程按序自动判定：显式预登记 → 配置绑定的实例号（MuMu）→ 上次附加的进程 → 单候选/唯一空闲直选。**API 启动的任务永不弹人工选择窗**——都定不了时触发即停。
+- 任务以 `kind=CE_AMBIGUOUS` 结束（start/wait 终态与 `task.finished` 自带 `candidates`）= 多个空闲同名进程且无法自动解析：从候选选 pid → `device connect` 预登记 → `task restart`（全参重放）。`cheat` 直接调用遇同样歧义返回 409，`detail` 带 `candidates` 与 `hint`——预登记后原地重试，不必停任务。
+- 确定目标实例 pid（需要时）：`netstat -ano | findstr <adb端口>` 找占用该端口的 LISTENING pid（比 MuMuManager 显示的 player pid 准，后者是另一进程）；或直接用候选里的 `start` 启动时间辨认。**模拟器重启后 pid 会变**：失效的预登记会被自动忽略并落回实例解析，不强制重新 connect。
+- start 前检查：`device.connected == true`、（battle/first 类）游戏在前台 `in_game`。`device.pending_dialog` 存在 = **界面启动**的任务卡在 MoonCancer 自己的人工弹窗上（Agent 看不见该窗口）：`device connect` 带候选 pid 代答，或 `task stop` 结束它。
+- `task stop` 返回 `exited: false` = 等待超时任务线程仍未退出（卡在不经检查点的等待里）：如实上报并查日志，不要重复盲调。
 
 #### token 鉴权
 
@@ -64,7 +65,7 @@
 
 #### task start 假报错
 
-- `task start wait=true` 可能抛 `[object Object]` 但任务实际已被接受——报错后先查 `status`/`events` 再决定重试，盲目重试只会 409 幂等拒绝。
+- `task start`/`task wait` 阻塞调用可能抛 `[object Object]`（宿主取消/断开）但任务实际已在跑，任务不受影响——用 `task wait`（重挂原语：阻塞到终态；已结束则返回上次终态补查）或 `status`/`events` 核实，盲目重新 `start` 只会 409 幂等拒绝。
 
 #### Nemu IPC 断连 = 模拟器实例崩溃
 
@@ -95,7 +96,7 @@
 
 - 关机/休眠：等**所有**任务结束后才执行（多开时等最后一个）。
 - 挂机（HALT，AP 恢复自动继续）：仅能在 MoonCancer UI 设置，API 无端点；`daily`/`kidou` 不支持；建议配合「清理剩余体力」。
-- API 侧等效做法：`task start wait=true` 终态后自行判断是否再启动下一轮。
+- API 侧等效做法：`task start`（阻塞至终态）结束后自行判断是否再启动下一轮。
 
 ## 连接与环境技巧
 
