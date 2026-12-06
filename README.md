@@ -6,11 +6,11 @@ MoonCancer（[SwakinX/MoonCancerLauncher](https://github.com/SwakinX/MoonCancerL
 
 ## 功能
 
-- **20 个 `mooncancer_*` 工具**：任务编排、配置方案管理、状态观察、语义战斗操作、战斗辅组、事件监听等（完整映射见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#工具映射)）。
+- **19 个 `mooncancer_*` 工具**：任务编排、配置方案管理、状态观察、语义战斗操作、战斗辅组、事件监听等（完整映射见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#工具映射)）。
 - **截图直通视觉模型**：截图字节经宿主附件库铸成持久引用，工具结果当轮直出图像内容块，模型直接"看见"画面，无需 `image-read` 二次调用；附件链路不可用时自动退化为落盘 + 路径指引。
 - **监督主循环策略注入**：`task start` 阻塞至终态（缺省同步，无超时），按终态类型（正常/停滞/卡关/熔断/维护…）分派处置，Agent 无需自建轮询循环。
 - **介入模型**：任务运行中 `pause` 即静默全部脚本线程并放行手动操作（API 调用豁免暂停等待），完事 `resume`（10 分钟无请求也会自动恢复）。
-- **安全确认门**：唯一保留的不可逆操作门是彩苹果（圣晶石）消耗，可预答（`pre_confirm=true`）或走事件应答；其余操作零仪式。
+- **策略边界**：API 不设确认门；彩苹果（圣晶石）等不可逆消耗由插件在发起前判断——未获用户明确授权不会发起，其余操作零仪式。
 - **Web 配置页**：bundle 自带浏览器端配置表单（端口 / token / 超时 / 程序目录），中英双语。
 - **自动拉起**：配置 `appDir` 后，服务不可达时工具会经 UAC 提权拉起 MoonCancer（支持打包版 exe 与源码仓 .venv 布局）。
 
@@ -64,6 +64,7 @@ mooncancer_task op=start task=battle count=30            # 监督主循环：阻
 #   QUEST_STUCK → mooncancer_shot 看现场 + mooncancer_plan_get 读攻略备注 → pause + cheat 接管
 #   FUSED       → 看截图找陌生弹窗 → tap 关掉 → task restart
 #   CE_AMBIGUOUS → 多开进程歧义：从终态 candidates 选 pid → device connect 预登记 → task restart
+mooncancer_task op=start task=planting                    # 种苹果：合成体力（会按需拉起模拟器）
 mooncancer_task op=pause             # 介入：静默脚本线程，act/battle/cheat 放行
 mooncancer_task op=resume            # 恢复（10 分钟无请求也会自动恢复）
 mooncancer_task op=stop              # 等任务线程真正退出再返回；exited=false=超时未退出（如实上报，勿盲重试）
@@ -89,12 +90,12 @@ mooncancer_task op=stop              # 等任务线程真正退出再返回；ex
 
 - 仅 Windows（自动拉起依赖 PowerShell `Start-Process -Verb RunAs`）。
 - token 存于插件配置而非凭据存储；本插件与 MoonCancer 同机运行，风险与 `config/api.json` 本身同级。
-- 依赖 MoonCancer 侧 API 契约（当前按修订 17 实现）；未开启 `apiEnable` 时所有调用连接失败。
+- 依赖 MoonCancer 侧 API 契约（对齐 3.0+ 的 `/v1` 接口）；未开启 `apiEnable` 时所有调用连接失败。
 - 挂机计划（HALT）仅能在 MoonCancer UI 设置，API 无端点；`daily`/`kidou` 不支持。
 
 ## 文档
 
-- [架构与设计](docs/ARCHITECTURE.md)：工具映射表、图像直通链路、宿主契约要点、介入与确认门模型。
+- [架构与设计](docs/ARCHITECTURE.md)：工具映射表、图像直通链路、宿主契约要点、介入与策略边界模型。
 - [能力、规则与边界](docs/RULES.md)：各任务类型能做什么/不能做什么、过主线人工干预清单、战斗辅组规范、多开与连接技巧。
 
 ## License
