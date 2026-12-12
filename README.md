@@ -6,7 +6,7 @@ MoonCancer（[SwakinX/MoonCancerLauncher](https://github.com/SwakinX/MoonCancerL
 
 ## 功能
 
-- **19 个 `mooncancer_*` 工具**：任务编排、配置方案管理、状态观察、语义战斗操作、战斗辅组、事件监听等（完整映射见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#工具映射)）。
+- **20 个 `mooncancer_*` 工具**：任务编排、配置方案管理、状态观察、语义导航、语义战斗操作、战斗辅组、事件监听等（完整映射见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#工具映射)）。
 - **截图直通视觉模型**：截图字节经宿主附件库铸成持久引用，工具结果当轮直出图像内容块，模型直接"看见"画面，无需 `image-read` 二次调用；附件链路不可用时自动退化为落盘 + 路径指引。
 - **监督主循环策略注入**：`task start` 阻塞至终态（缺省同步，无超时），按终态类型（正常/停滞/卡关/熔断/维护…）分派处置，Agent 无需自建轮询循环。
 - **介入模型**：任务运行中 `pause` 即静默全部脚本线程并放行手动操作（API 调用豁免暂停等待），完事 `resume`（10 分钟无请求也会自动恢复）。
@@ -68,9 +68,10 @@ mooncancer_task op=start task=planting                    # 种苹果：合成�
 mooncancer_task op=pause             # 介入：静默脚本线程，act/battle/cheat 放行
 mooncancer_task op=resume            # 恢复（10 分钟无请求也会自动恢复）
 mooncancer_task op=stop              # 等任务线程真正退出再返回；exited=false=超时未退出（如实上报，勿盲重试）
+mooncancer_navigate op=home          # 语义导航：回主界面 / 修炼场关卡列表(op=ordeal_call) / 冠位战职阶入口(op=grand_duel)
 ```
 
-观察优先级：`query_state`（结构化谓词，便宜精确）→ `ocr` → `screenshot`（最贵，留给谓词不认识的场景）。操作优先用 `mooncancer_battle` 语义按键（选卡/技能/换人/选敌），比裸 `act` tap 稳。
+观察优先级：`query_state`（结构化谓词，便宜精确）→ `ocr` → `screenshot`（最贵，留给谓词不认识的场景）。回主界面与修炼场/冠位战入口优先用 `mooncancer_navigate`（停在进入前、不耗 AP）；其余界面手动导航。战斗操作优先用 `mooncancer_battle` 语义按键（选卡/技能/换人/选敌），比裸 `act` tap 稳。
 
 ## 故障排查
 

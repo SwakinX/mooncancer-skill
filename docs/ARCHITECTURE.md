@@ -6,7 +6,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `src/index.js` | 宿主侧插件：19 个工具注册、`/v1` HTTP 代理、system prompt 策略段、服务自动拉起 |
+| `src/index.js` | 宿主侧插件：20 个工具注册、`/v1` HTTP 代理、system prompt 策略段、服务自动拉起 |
 | `src/client.js` | 浏览器侧 bundle：插件设置页表单（`plugins.bundle.config` 槽位，SettingsFormModel 模式） |
 | `cordis.patch.yml` | bundle 层插入声明，仅携带安全默认值；真实 token/appDir 在 profile 层 |
 | `locale/*.json` | 设置页文案（en/zh） |
@@ -15,7 +15,7 @@
 
 | 工具 | 对应端点 | scope / 状态门 |
 |---|---|---|
-| `mooncancer_app` | `POST /v1/app/launch` | 无门；UAC 提权拉起，轮询 `/v1/status` 至就绪（2s×30） |
+| `mooncancer_app` | 无对应端点（`/v1` 无应用生命周期接口） | UAC 提权拉起进程，轮询 `/v1/status` 至就绪（2s×30）；无 quit |
 | `mooncancer_status` | `GET /v1/status` | 免鉴权；也是可达性探测 |
 | `mooncancer_plans` / `mooncancer_plan_get` | `GET /v1/plans[/name]` | task |
 | `mooncancer_plan_update` | `PATCH /v1/plans/{name}` | config；运行中 409 TASK_RUNNING 拒写；彩苹果属不可逆消耗，写前需用户授权 |
@@ -25,13 +25,16 @@
 | `mooncancer_battle_state` | `GET /v1/battle_state` | observe |
 | `mooncancer_query_state` / `mooncancer_detect_catalog` | `GET /v1/query_state` / `/v1/detect_catalog` | observe |
 | `mooncancer_ocr` | `GET /v1/ocr` | observe |
-| `mooncancer_act`（tap/swipe/press/back/launch） | `POST /v1/act/*` | navigate；任务运行中未暂停 409，先 pause |
+| `mooncancer_act`（tap/swipe/press/back/launch） | `POST /v1/act/*`、`/v1/app/launch` | navigate；任务运行中未暂停 409，先 pause |
+| `mooncancer_navigate`（home/ordeal_call/grand_duel） | `POST /v1/navigate/*` | navigate；状态门同 act；先回主界面再导航，停在进入前不耗 AP；请求超时按服务端 timeout 派生（两段各计一次 + 建连余量），不套默认 15s |
 | `mooncancer_battle`（tap_card/cast_skill/order_change/select_enemy） | `POST /v1/battle/*` | battle；状态门同 act；响应回显实际键序列 |
 | `mooncancer_device`（connect/disconnect/reconnect） | `POST /v1/device/*` | connect: observe（可带 pid 多开预登记）；disconnect/reconnect: navigate |
 | `mooncancer_task`（start/wait/pause/resume/stop/restart） | `POST /v1/task/*` | task；start 显式 `wait=false` 异步受理（插件挂终态轮询）、`config_override` 单轮临时覆盖；stop 永不设门 |
 | `mooncancer_events` | `GET /v1/events` | observe；环形缓冲 1000 条，`since` 超窗 410 |
 | `mooncancer_logs` | `GET /v1/logs` | observe |
-| `mooncancer_cheat`（status/enhance/kill_all/clean） | `/v1/cheat/*` | cheat；状态门同 act；仅限用户明确要求 |
+| `mooncancer_cheat`（status/enhance/enhance_from_screen/kill_all/clean） | `/v1/cheat/*` | cheat；状态门同 act；仅限用户明确要求 |
+
+服务端 `_ROUTES` 共 40 条路由，上表全覆盖（无对应端点的 `mooncancer_app` 除外）。
 
 ## 截图直通视觉模型
 
@@ -52,6 +55,8 @@ MoonCancer /v1/shots (JPEG q75)
 2. **canonical value 必须是 lossless JSON**。宿主 `snapshotJsonValue` 遍历全部自有可枚举键，值为 `undefined` 的键判为有损并拒绝（报「value is not lossless JSON」）。返回对象一律条件展开：`...(x !== undefined ? { x } : {})`。
 3. **模块缓存**。宿主进程启动时按 ESM 加载插件模块一次；修改代码后必须热重载（插件管理器禁用/重启用）或重启应用，重开会话无效。
 4. `attachmentId` 是内容寻址持久引用（sha256）；宿主附件库无自动 GC，上下文层面的 image offload 只是不再发给模型，不删文件。
+5. **未注入的服务须经 `ctx.get(name)` 取**。插件只 inject 了 `tools`/`systemPrompt`，直接读 `ctx.schedule` 会抛 `cannot get property "schedule" without inject`（cordis 只沿父级作用域链找已注入/已提供的服务，兄弟插件提供的不算）。终态轮询的第一版正是栽在这里：轮询器查到任务结束、把自己停掉、排提醒时抛错，只 `console.warn` 了一行，会话一次都没被唤醒过。
+6. **唤醒只建一次性 `after` 任务，不要 `create` 后再 `run`**。宿主 `schedule.run` 的语义是「立即投递但不消耗原定触发点」，同一条提醒会在投递间隔下限（60s）之后再投一次；`create` 本身就会驱动调度器在 `after_seconds` 后投递并终结任务。`create` 的入参用蛇形选择器：`timing: {kind:'after', after_seconds: 1}`（写成 `afterSeconds` 会被 `invalid_rule` 拒绝；存下来的记录才是 `afterSeconds`）。`actorSessionId` 要传发起会话 id——不传的话宿主会往目标会话（即本会话）额外注入一条 `[SCHEDULE CHANGE]` 通告。以上三条均经宿主真实 `dsh-schedule` 代码跑桩验证。
 
 ## 策略注入（system prompt）
 
