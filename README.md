@@ -1,104 +1,47 @@
-# dsh-mooncancer
+# mooncancer-skill
 
-MoonCancer（[SwakinX/MoonCancerLauncher](https://github.com/SwakinX/MoonCancerLauncher)，FGO 自动化脚本）的 DeepSeek Harness 插件：把 MoonCancer 本地开放接口 `/v1` 映射为 DSH Agent 工具，并通过 system prompt 注入跨工具的监督者策略——让 Agent 成为 MoonCancer 的**外部监督者**：启动任务、盯终态、出事时介入（观察 / 操作 / 战斗辅组）。
-
-![icon](icon.png)
-
-## 功能
-
-- **20 个 `mooncancer_*` 工具**：任务编排、配置方案管理、状态观察、语义导航、语义战斗操作、战斗辅组、事件监听等（完整映射见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#工具映射)）。
-- **截图直通视觉模型**：截图字节经宿主附件库铸成持久引用，工具结果当轮直出图像内容块，模型直接"看见"画面，无需 `image-read` 二次调用；附件链路不可用时自动退化为落盘 + 路径指引。
-- **监督主循环策略注入**：`task start` 阻塞至终态（缺省同步，无超时），按终态类型（正常/停滞/卡关/熔断/维护…）分派处置，Agent 无需自建轮询循环。
-- **介入模型**：任务运行中 `pause` 即静默全部脚本线程并放行手动操作（API 调用豁免暂停等待），完事 `resume`（10 分钟无请求也会自动恢复）。
-- **策略边界**：API 不设确认门；彩苹果（圣晶石）等不可逆消耗由插件在发起前判断——未获用户明确授权不会发起，其余操作零仪式。
-- **Web 配置页**：bundle 自带浏览器端配置表单（端口 / token / 超时 / 程序目录），中英双语。
-- **自动拉起**：配置 `appDir` 后，服务不可达时工具会经 UAC 提权拉起 MoonCancer（支持打包版 exe 与源码仓 .venv 布局）。
-
-## 前置条件
-
-1. Windows 上运行中的 **DeepSeek Harness**。
-2. **MoonCancer**（3.0.0以上版本）及其开放接口：在 MoonCancer 设置中开启「开放接口」（`apiEnable`），首次开启后会生成 `config/api.json`（含 `port` 与 `token`）。
-3. 至少一台已配置的安卓模拟器（MuMu / 雷电 / 蓝叠等；分辨率 16:9 ≥1280×720）。
+用自然语言配置和监督 MoonCancer 的 FGO 任务。技能提供操作规则和排障经验，宿主通过内置 MCP 客户端直接调用 MoonCancer。无需 Node.js、插件设置页或独立客户端。
 
 ## 安装
 
-### 方式一：插件管理器从 Git 安装（推荐）
+1. 在支持 Agent Skills 和 Streamable HTTP MCP 的宿主中加载 [skills/mooncancer](skills/mooncancer/SKILL.md)。复制时保留整个 `mooncancer` 目录及其中的 `references`。
+2. 启动带 MCP 服务的 MoonCancer，在设置中开启服务，点击「复制地址」。在宿主中添加名为 `MoonCancer` 的 MCP 服务。
+3. 迁移旧配置时禁用原 DSH 插件，检查并取消仍会触发的旧任务提醒，避免重复执行。若已有游戏任务正在运行，先查状态，再按运行标识重挂。
 
-在 DeepSeek Harness 插件管理器中安装：
+支持 `mcpServers` 格式的宿主可参考以下本机配置。
 
-```
-github.com/SwakinX/dsh-mooncancer
-```
-
-依赖会自动解析（仅 `@deepseek-ai/schemastery`）。也可以直接写进 profile 的 `package.json`：
-
-```
-"@swakinx/dsh-mooncancer": "github:SwakinX/dsh-mooncancer"
-```
-
-### 方式二：本地开发
-
-```powershell
-git clone https://github.com/SwakinX/dsh-mooncancer E:\Github\dsh-mooncancer
+```json
+{
+  "mcpServers": {
+    "MoonCancer": {
+      "url": "http://127.0.0.1:18765/mcp"
+    }
+  }
+}
 ```
 
-## 配置
+本机默认免鉴权。开启局域网访问后，请使用实际网卡地址，并在宿主的凭据设置中配置 `Authorization: Bearer <令牌>`，本机也需要令牌。仅在可信网络使用明文 HTTP。获得访问权的客户端可以修改模拟器启动命令、操作设备和读取截图，切勿公开令牌。
 
-安装后在插件设置页填写（或写入 profile 自己的 patch 层）：
+## 使用
 
-| 字段                 | 默认      | 说明                                                                        |
-| -------------------- | --------- | --------------------------------------------------------------------------- |
-| `port`             | `18765` | MoonCancer 开放接口端口（`config/api.json` 的 `port`）                  |
-| `token`            | 空        | Bearer token（`config/api.json` 的 `token`）；接口未开鉴权可留空        |
-| `requestTimeoutMs` | `15000` | 单次请求超时毫秒；`0` 表示无超时（长阻塞调用如 `task start`/`task wait`） |
-| `appDir`           | 空        | MoonCancer 程序目录；留空禁用自动拉起                                       |
+先试一次只读检查，确认宿主已发现工具。
 
-> **安全提示**：token 与本机路径只应保存在 profile 层或设置页，不要提交进任何会进仓库的 patch 文件。仓库内置的 `cordis.patch.yml` 只携带安全默认值。
+> 用 MoonCancer 列出方案和设备连接状态，不要启动任务。
 
-## 使用速览
+> 检查默认方案能否连接第二个模拟器实例，先告诉我需要改哪些参数。
 
-```
-mooncancer_status                    # 一切的起点：服务状态 / 各配置占用 / 熔断计
-mooncancer_task op=start task=battle count=30            # 监督主循环：阻塞至终态（无超时）
-# 终态带 battle_state 与 shots（现场截图 id），按 kind 决定下一步：
-#   QUEST_STUCK → mooncancer_shot 看现场 + mooncancer_plan_get 读攻略备注 → pause + cheat 接管
-#   FUSED       → 看截图找陌生弹窗 → tap 关掉 → task restart
-#   CE_AMBIGUOUS → 多开进程歧义：从终态 candidates 选 pid → device connect 预登记 → task restart
-mooncancer_task op=start task=planting                    # 种苹果：合成体力（会按需拉起模拟器）
-mooncancer_task op=pause             # 介入：静默脚本线程，act/battle/cheat 放行
-mooncancer_task op=resume            # 恢复（10 分钟无请求也会自动恢复）
-mooncancer_task op=stop              # 等任务线程真正退出再返回；exited=false=超时未退出（如实上报，勿盲重试）
-mooncancer_navigate op=home          # 语义导航：回主界面 / 修炼场关卡列表(op=ordeal_call) / 冠位战职阶入口(op=grand_duel)
-```
+> 用默认方案只刷 30 场，不清空剩余体力，不用圣晶石。任务结束后报告实际场次。
 
-观察优先级：`query_state`（结构化谓词，便宜精确）→ `ocr` → `screenshot`（最贵，留给谓词不认识的场景）。回主界面与修炼场/冠位战入口优先用 `mooncancer_navigate`（停在进入前、不耗 AP）；其余界面手动导航。战斗操作优先用 `mooncancer_battle` 语义按键（选卡/技能/换人/选敌），比裸 `act` tap 稳。
+> 检查刚才的首通任务是否真的完成，结合日志和现场截图判断，不要直接重跑。
 
-## 故障排查
+长任务建议由宿主在后台执行，调用一直等待到对应线程退出。后台运行、超时和图片展示取决于宿主。技能不代管令牌，也不会提权启动 MoonCancer。
 
-- **所有工具报「服务未启动」**：先 `mooncancer_app op=launch`（UAC 提权，最多等 60s）；失败常见原因是 `appDir` 未配置 / 目录布局不匹配 / `apiEnable` 未开 / UAC 被拒。
-- **观察类工具 409 DEVICE_NOT_READY**：先 `mooncancer_device connect`（被动连接，不拉起模拟器）。
-- **操作类 409 TASK_RUNNING**：目标配置任务运行中，先 `mooncancer_task pause`。
-- **改了插件代码不生效**：宿主按 ESM 缓存模块，进程启动时加载一次——在插件管理器里禁用/重新启用本插件热重载，或重启应用。**重开会话没用**。
-- **截图报「value is not lossless JSON」**：工具返回值里混入了值为 `undefined` 的键（宿主 lossless JSON 校验拒绝）。修复方式：条件展开，有值才携带键。
-- **整轮崩溃报 `Cannot read properties of undefined (reading 'attachmentId')`**：图像内容块的 `attachment` 字段不是附件库签发的合法引用（如自造 base64 块）。图像引用必须来自 `ctx.get('attachments').saveImages`。历史里已持久化非法块的旧会话救不回来，弃用即可。
-- **FUSED 反复但截图看起来正常**：UI 改版（用 `mooncancer_templates` 对比模板）或分辨率不符。
-- **战斗辅组全失败**：常见原因——之前已辅组过、临时地址已失效（`mooncancer_cheat clean` 清地址缓存后重试）；多开时附加了错误的进程（`mooncancer_cheat status` 看候选，`mooncancer_device connect` 带 pid 预登记）；模拟器为安卓 15 版（pymem 失效）。另注意 MuMu 的后台保活会影响**截图**（需关闭）。
-- **cheat 返回 409 且 `detail` 带 `candidates`**：多个空闲同名进程且无法按实例号自动解析——从候选选 pid，`mooncancer_device connect` 预登记后原地重试。MuMu 多开按配置绑定的实例号自动解析，无需预登记。
-- **任务卡住、`status` 里 `device.pending_dialog` 有值**：**界面启动**的任务停在 MoonCancer 自己的人工弹窗上（Agent 看不见该窗口）——`mooncancer_device connect` 带候选 pid 代答，或 `mooncancer_task stop` 结束它。API 启动的任务不会出现这种情况（改为 `CE_AMBIGUOUS` 触发即停）。
-- **`stop` 返回 `exited: false`**：等待超时任务线程仍未退出（卡在不经检查点的等待里）——如实上报用户并查 `mooncancer_logs`，不要重复盲调。
+## 技能内容
 
-## 限制
+- [任务监督与操作边界](skills/mooncancer/SKILL.md)
+- [任务选择、资源预算、主线与首通经验](skills/mooncancer/references/gameplay.md)
+- [画面判断、战斗操作与攻略查询](skills/mooncancer/references/battle.md)
+- [多开、断线重挂与故障恢复](skills/mooncancer/references/recovery.md)
+- [旧版宿主的兼容性记录](skills/mooncancer/references/migration.md)
 
-- 仅 Windows（自动拉起依赖 PowerShell `Start-Process -Verb RunAs`）。
-- token 存于插件配置而非凭据存储；本插件与 MoonCancer 同机运行，风险与 `config/api.json` 本身同级。
-- 依赖 MoonCancer 侧 API 契约（对齐 3.0+ 的 `/v1` 接口）；未开启 `apiEnable` 时所有调用连接失败。
-- 挂机计划（HALT）仅能在 MoonCancer UI 设置，API 无端点；`daily`/`kidou` 不支持。
-
-## 文档
-
-- [架构与设计](docs/ARCHITECTURE.md)：工具映射表、图像直通链路、宿主契约要点、介入与策略边界模型。
-- [能力、规则与边界](docs/RULES.md)：各任务类型能做什么/不能做什么、过主线人工干预清单、战斗辅组规范、多开与连接技巧。
-
-## License
-
-[MIT](LICENSE)
+[MIT 许可](LICENSE)
