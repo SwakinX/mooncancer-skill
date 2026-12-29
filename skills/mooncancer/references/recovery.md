@@ -30,7 +30,7 @@
 
 ## 等待中断和终态核对
 
-- 宿主超时、取消或仅显示 `[object Object]` 时，提交可能已成功。先查 `status`，再用 cfg 和 run_id 调 `task_wait`。任务已结束会直接返回最近记录；仍在执行就继续阻塞。不要再次启动同一轮。多个配置分别记录标识，同一终态只处置一次。
+- 宿主超时、取消或仅显示 `[object Object]` 时，提交可能已成功。先查 `status`，再用 cfg 和 run_id 在后台重挂 `task_wait`（DSH 用技能脚本）。任务已结束会直接返回最近记录；仍在执行就继续阻塞。不要再次启动同一轮。多个配置分别记录标识，同一终态只处置一次。
 - 查询、暂停和恢复可在确认目标未变化后重试。停止前再次核对轮次，避免误停下一轮。点击、滑动、导航、选卡、强化和清敌等操作都会重复生效。响应丢失先观察现场。
 - `log_tail` 取目标配置日志，公共日志传 source=main，n 上限 500。保留任务前 status.last_event_seq，故障时用 `events` 的 since 补查，筛选目标配置和时间。省略 since 只建立新基线。环形缓冲最多 1000 条，EVENTS_TRUNCATED 时从 detail.oldest_seq 减一补读，或用新的 last_event_seq 重新起算，说明缺失范围。
 - task.started 带临时覆盖；task.progress 有场次和掉落增量及累计；task.paused、task.resumed 区分 api 和 idle；task.finished 带消息、状态码和停止原因。quest.stuck 还有战斗快照和 QUEST_STUCK 现场。用 `shot_get` 的 shot_id 读取引用，注意终态 shots 按时间筛选，配置并行时可能混入其他任务的图片。

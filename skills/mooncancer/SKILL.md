@@ -1,11 +1,26 @@
 ---
 name: mooncancer
-description: 通过 MoonCancer MCP 协助配置 FGO 模拟器、执行周回和日常任务、处理多开、暂停接管、断线重挂和卡关恢复。用于实际操作或诊断 MoonCancer，无需旧版 DSH 插件。
+description: 通过 MoonCancer MCP 协助配置 FGO 模拟器、执行周回和日常任务、处理多开、暂停接管、断线重挂和卡关恢复。DSH 启动、重放或重挂脚本任务时，必须用 pwsh 的 run_in_background=true 执行随附脚本。
 ---
 
 # MoonCancer 任务监督
 
 使用宿主已连接的 MoonCancer MCP 工具。下文写工具原名，宿主可能加命名空间。以当前工具参数定义为准。没有工具时，检查 MoonCancer 是否运行、设置中的 MCP 服务是否开启、宿主是否已连接复制的地址。局域网模式下本机也需要 Bearer 令牌，交给宿主的凭据配置管理。不要把令牌写入技能或聊天。
+
+## 长任务必须从第一次调用起就在后台执行
+
+`task_run`、`task_restart`、`task_wait` 都阻塞到任务线程退出，包含 `kidou` 和单场试跑。**DSH 禁止前台直调这三个 MCP 工具，也不要先直调再等超时。** 其他工具（包括 `status`、`task_stop`）直接调用。下文及参考页提到这三个长调用时都按本节执行。
+
+1. 先按下文检查配置、资源预算和目标。脚本默认连接 `http://127.0.0.1:18765/mcp`，必须与当前 MCP 服务一致。非默认地址需预设 `MOONCANCER_MCP_URL`。局域网模式还须安全注入 `MOONCANCER_MCP_TOKEN`，即使在本机也一样。不要从日志或截图取地址，不打印令牌。
+2. DSH 调用 `pwsh`，将 `run_in_background` 设为布尔值 `true`。这是 **pwsh 工具参数**，不要放进 PowerShell 命令或 MCP 参数。示例为核对过同一轮后的重挂，替换实际 cfg 和 run_id：
+
+```json
+{"description":"后台等待 MoonCancer 任务退出","run_in_background":true,"command":"& \"$HOME/.dsh/skills/mooncancer/scripts/Invoke-MoonCancerTask.ps1\" -Tool task_wait -ArgumentsJson '{\"cfg\":\"默认\",\"run_id\":\"实际运行标识\"}'"}
+```
+
+3. 启动时换成 `-Tool task_run` 和下方启动 JSON。重放用 `-Tool task_restart` 和 `{"cfg":"默认"}`。只传工具原名和参数对象，始终显式指定 cfg。JSON 放入 PowerShell 单引号字符串时将内部单引号写成两个单引号。安装位置不同则从本技能目录定位[脚本](scripts/Invoke-MoonCancerTask.ps1)。
+4. 拿到 job ID 后报告已提交后台等待。job ID 只标识宿主作业，不能当成 run_id 或启动成功的证据。等待完成通知，再按需用 `job_output` 读取终态。不要循环查询、定时唤醒或重复提交。取消作业不会停止游戏任务。
+5. 脚本缺失、地址不明或后台不可用时报告阻碍，不回退到前台长调用。提交后断线先查 `status`，确认同一轮且没有存活的等待作业，再后台 `task_wait`。其他宿主用其原生后台能力执行同样的阻塞调用。
 
 ## 按场景查阅
 
@@ -24,8 +39,6 @@ description: 通过 MoonCancer MCP 协助配置 FGO 模拟器、执行周回和�
 
 ## 执行与重挂
 
-强烈建议宿主在后台执行 `task_run`、`task_restart`、`task_wait`。调用阻塞至对应任务线程退出。没有后台能力时直接等待，不用定时唤醒、轮询或重复提交。宿主取消等待不等于停止游戏任务。
-
 | 用户目标 | task | 要点 |
 | --- | --- | --- |
 | 启动模拟器和游戏 | kidou | 可能补打遗留战斗 |
@@ -35,7 +48,7 @@ description: 通过 MoonCancer MCP 协助配置 FGO 模拟器、执行周回和�
 | 清自由本或首通 | free、first | 首通要先到目标列表，无首通奖励的周回本不适用 |
 | 种苹果 | planting | 按可种数量执行 |
 
-例如用户要求只刷 30 场，通过资源检查后调用 `task_run`，将 cfg 替换为实际方案名。
+例如用户要求只刷 30 场，通过资源检查后按上面的后台流程执行 `task_run`，将 cfg 替换为实际方案名。
 
 ```json
 {"cfg":"默认","task":"battle","config_override":{"battle_count":30,"use_up_ap":false}}
